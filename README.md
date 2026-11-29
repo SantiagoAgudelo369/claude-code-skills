@@ -1,6 +1,6 @@
 # Skills para Claude Code
 
-Doce skills que uso a diario con Claude Code en un PC con Windows y un servidor Linux. Cada una salió de un trabajo
+Trece skills que uso a diario con Claude Code en un PC con Windows y un servidor Linux. Cada una salió de un trabajo
 real: trae el método, los comandos que funcionaron y los errores que ya costaron tiempo, para que el agente no los
 repita.
 
@@ -15,6 +15,7 @@ repita.
 | [navegador-para-agentes](skills/navegador-para-agentes) | cuál de seis herramientas de navegador o escritorio usar en cada caso: playwright-cli, browser-use, agent-browser, playwright-mcp, skyvern, windows-mcp |
 | [playwright-sigiloso](skills/playwright-sigiloso) | Playwright frente a sitios con protección anti-bots: sigilo, CDP, interceptar peticiones, sesiones guardadas |
 | [whatsapp-plantillas-utility-vs-marketing](skills/whatsapp-plantillas-utility-vs-marketing) | cómo lograr que Meta apruebe una plantilla de WhatsApp como UTILITY, el tope de marketing por usuario y cuándo se puede mandar audio |
+| [postproduccion-remotion](skills/postproduccion-remotion) | postproducción de video por código con Remotion: silencios, subtítulos palabra por palabra, audio a -14 LUFS, tapar datos, zoom automático |
 | [mcp-a-fondo](skills/mcp-a-fondo) | diseñar y poner en producción servidores MCP en Python con FastMCP |
 | [systemd-defensivo](skills/systemd-defensivo) | servicios y timers de systemd que no se caen en silencio |
 | [depurar-produccion-linux](skills/depurar-produccion-linux) | diagnosticar un servicio caído en producción sin reiniciar a ciegas |

@@ -1,0 +1,4 @@
+[
+ {"text": " Hola", "startMs": 0, "endMs": 400, "timestampMs": 200, "confidence": 1},
+ {"text": " mundo", "startMs": 400, "endMs": 900, "timestampMs": 650, "confidence": 1}
+]
