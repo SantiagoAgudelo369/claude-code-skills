@@ -1,0 +1,331 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>apple-lanzamiento-16x9</title>
+<style>
+  html, body { margin: 0; background: #0e0e10; color: #e9e9ee; font-family: system-ui, "Segoe UI", sans-serif; }
+  #stage { display: flex; justify-content: center; align-items: center; min-height: 82vh; padding: 12px; box-sizing: border-box; }
+  canvas { display: block; max-width: 100%; max-height: 80vh; box-shadow: 0 10px 40px rgba(0,0,0,.5); }
+  #ui { display: flex; gap: 12px; align-items: center; padding: 10px 18px; font-size: 13px; }
+  #ui button { background: #2a2a31; color: #fff; border: 0; border-radius: 6px; padding: 6px 12px; cursor: pointer; font-size: 14px; }
+  #bar { flex: 1; }
+  #tc { font-variant-numeric: tabular-nums; min-width: 120px; }
+  #info { opacity: .6; }
+  #help { opacity: .45; font-size: 12px; padding: 0 18px 12px; }
+  body.render { background: #000; }
+  body.render #stage { padding: 0; min-height: 0; display: block; }
+  body.render canvas { max-width: none; max-height: none; box-shadow: none; }
+  body.render #ui, body.render #help { display: none; }
+</style>
+</head>
+<body>
+<div id="stage"><canvas id="c"></canvas></div>
+<div id="ui">
+  <button id="play">&#9654;</button>
+  <input id="bar" type="range" min="0" value="0">
+  <span id="tc">0.00s</span>
+  <span id="info"></span>
+</div>
+<div id="help">Espacio: reproducir o pausar. Flechas: un fotograma. Shift + flechas: un segundo.</div>
+<script>
+// ============================================================
+// CONFIGURACIÓN DE LA PIEZA (editar)
+// ============================================================
+const MG = window.MG = {
+  width: 1920, height: 1080,   // 16:9 1920x1080 · 9:16 1080x1920 · 1:1 1080x1080 · 4:5 1080x1350
+  fps: 60,
+  duration: 12,                // segundos
+  // Fuentes web (opcional). Se espera a que carguen antes de dibujar.
+  fonts: ['https://fonts.googleapis.com/css2?family=Inter:wght@400;600;800&family=Anton&display=swap'],
+  fontFaces: ['400 100px Inter', '600 100px Inter', '800 100px Inter', '100px Anton'],
+  // Imágenes propias: nombre -> ruta relativa a este HTML. Se usan como MG.img.nombre
+  assets: {
+    // producto: 'assets/producto.png',
+  },
+};
+
+// ============================================================
+// FUNCIONES DE APOYO (no hace falta tocarlas)
+// ============================================================
+let ctx; const W = MG.width, H = MG.height;
+const PI = Math.PI;
+const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
+const lerp = (a, b, p) => a + (b - a) * p;
+const seg = (t, a, b) => clamp((t - a) / (b - a));          // progreso 0..1 de t dentro del tramo [a, b]
+const pulse = (t, a, b) => Math.sin(seg(t, a, b) * PI);      // sube y baja dentro del tramo
+const E = {
+  linear: p => p,
+  inCubic: p => p * p * p,
+  outCubic: p => 1 - Math.pow(1 - p, 3),
+  inOutCubic: p => p < .5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2,
+  outQuint: p => 1 - Math.pow(1 - p, 5),
+  inExpo: p => p === 0 ? 0 : Math.pow(2, 10 * p - 10),
+  outExpo: p => p === 1 ? 1 : 1 - Math.pow(2, -10 * p),
+  inOutExpo: p => p === 0 ? 0 : p === 1 ? 1 : p < .5 ? Math.pow(2, 20 * p - 10) / 2 : (2 - Math.pow(2, -20 * p + 10)) / 2,
+  outBack: (p, s = 1.70158) => 1 + (s + 1) * Math.pow(p - 1, 3) + s * Math.pow(p - 1, 2),
+  outElastic: p => p === 0 ? 0 : p === 1 ? 1 : Math.pow(2, -10 * p) * Math.sin((p * 10 - .75) * (2 * PI) / 3) + 1,
+  spring: (p, k = 12) => p <= 0 ? 0 : 1 - Math.exp(-6 * p) * Math.cos(k * p),
+};
+// Aleatorio DETERMINISTA: misma semilla, mismos números en cada fotograma. Nunca usar Math.random.
+function rng(seed) { let s = (seed | 0) || 1; return () => { s ^= s << 13; s ^= s >>> 17; s ^= s << 5; return (s >>> 0) / 4294967296; }; }
+const hash01 = n => { const x = Math.sin(n * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
+const fontPx = font => parseFloat((font.match(/(\d+(?:\.\d+)?)px/) || [0, 40])[1]);
+
+function fill(color) { ctx.fillStyle = color; ctx.fillRect(0, 0, W, H); }
+function bgLinear(c1, c2, angle = 90) {
+  const a = angle * PI / 180, L = Math.hypot(W, H) / 2;
+  const g = ctx.createLinearGradient(W / 2 - Math.cos(a) * L, H / 2 - Math.sin(a) * L, W / 2 + Math.cos(a) * L, H / 2 + Math.sin(a) * L);
+  g.addColorStop(0, c1); g.addColorStop(1, c2); ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+}
+function glow(x, y, r, color, alpha = 1) {
+  if (alpha <= 0) return;
+  ctx.save(); ctx.globalAlpha *= alpha;
+  const g = ctx.createRadialGradient(x, y, 0, x, y, r); g.addColorStop(0, color); g.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = g; ctx.fillRect(x - r, y - r, r * 2, r * 2); ctx.restore();
+}
+// Texto que entra desenfocado y subiendo. p = progreso ya con easing.
+function reveal(text, x, y, font, color, p, o = {}) {
+  if (p <= 0) return;
+  const { blur = 20, dy = 30, align = 'center', tracking = 0, baseline = 'middle' } = o;
+  ctx.save(); ctx.font = font; ctx.fillStyle = color; ctx.textAlign = align; ctx.textBaseline = baseline;
+  ctx.letterSpacing = tracking + 'px'; ctx.globalAlpha *= clamp(p);
+  const b = (1 - clamp(p)) * blur; if (b > .1) ctx.filter = `blur(${b}px)`;
+  ctx.fillText(text, x, y + (1 - p) * dy); ctx.restore();
+}
+// Texto que sube desde una máscara (sale de detrás de una línea invisible).
+function maskUp(text, x, y, font, color, p, o = {}) {
+  if (p <= 0) return;
+  const { align = 'center', tracking = 0, stroke = 0 } = o; const s = fontPx(font);
+  ctx.save(); ctx.font = font; ctx.textAlign = align; ctx.textBaseline = 'alphabetic'; ctx.letterSpacing = tracking + 'px';
+  const w = ctx.measureText(text).width + 40, x0 = align === 'center' ? x - w / 2 : align === 'right' ? x - w : x - 20;
+  ctx.beginPath(); ctx.rect(x0, y - s * 1.05, w, s * 1.32); ctx.clip();
+  const yy = y + (1 - p) * s * 1.15;
+  if (stroke) { ctx.lineWidth = stroke; ctx.strokeStyle = color; ctx.strokeText(text, x, yy); } else { ctx.fillStyle = color; ctx.fillText(text, x, yy); }
+  ctx.restore();
+}
+// Letras que entran una a una (stagger).
+function staggerText(text, x, y, font, color, t, start, each, dur, o = {}) {
+  const { align = 'center', ease = E.outExpo, dy = 40, blur = 10, tracking = 0 } = o;
+  ctx.save(); ctx.font = font; ctx.letterSpacing = '0px';
+  const chars = [...text], ws = chars.map(c => ctx.measureText(c).width + tracking), total = ws.reduce((a, b) => a + b, 0);
+  ctx.restore();
+  let cx = align === 'center' ? x - total / 2 : align === 'right' ? x - total : x;
+  chars.forEach((ch, i) => { const p = ease(seg(t, start + i * each, start + i * each + dur)); reveal(ch, cx, y, font, color, p, { align: 'left', dy, blur }); cx += ws[i]; });
+}
+function rrect(x, y, w, h, r) { ctx.beginPath(); ctx.roundRect(x, y, w, h, r); }
+// Imagen que llena una caja sin deformarse (como object-fit: cover), con zoom para Ken Burns.
+function drawCover(img, x, y, w, h, o = {}) {
+  if (!img) return; const { zoom = 1, radius = 0, fx = .5, fy = .5 } = o;
+  const s = Math.max(w / img.width, h / img.height) * zoom, iw = img.width * s, ih = img.height * s;
+  ctx.save(); if (radius) { rrect(x, y, w, h, radius); ctx.clip(); } else { ctx.beginPath(); ctx.rect(x, y, w, h); ctx.clip(); }
+  ctx.drawImage(img, x + (w - iw) * fx, y + (h - ih) * fy, iw, ih); ctx.restore();
+}
+// Tiñe una imagen con transparencia de un color (logo blanco, ámbar, etc.). Se guarda en caché.
+const MG_TINT = {};
+function tint(img, color) {
+  if (!img) return null; const key = (img.src || '') + color; if (MG_TINT[key]) return MG_TINT[key];
+  const c = document.createElement('canvas'); c.width = img.width; c.height = img.height; const g = c.getContext('2d');
+  g.drawImage(img, 0, 0); g.globalCompositeOperation = 'source-in'; g.fillStyle = color; g.fillRect(0, 0, c.width, c.height);
+  return (MG_TINT[key] = c);
+}
+// Anotación: punto que late, línea que se dibuja y etiqueta. p 0..1.
+function callout(x0, y0, x1, y1, label, p, t, o = {}) {
+  if (p <= 0) return; const { color = '#fff', font = '600 30px Inter', align = 'left' } = o;
+  const pl = E.outCubic(seg(p, 0, .6)), pt = seg(p, .45, 1);
+  // La opacidad se multiplica por la del grupo: si el grupo se apaga, la anotación también.
+  ctx.save(); const base = ctx.globalAlpha; ctx.strokeStyle = color; ctx.fillStyle = color; ctx.lineWidth = 2.5;
+  const r = 7 + Math.sin(t * 6) * 1.5; ctx.globalAlpha = base * clamp(p * 3);
+  ctx.beginPath(); ctx.arc(x0, y0, r, 0, PI * 2); ctx.fill();
+  ctx.globalAlpha = base * clamp(p * 3) * .35; ctx.beginPath(); ctx.arc(x0, y0, r + 8 + 6 * Math.sin(t * 6), 0, PI * 2); ctx.stroke();
+  ctx.globalAlpha = base; ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(lerp(x0, x1, pl), lerp(y0, y1, pl)); ctx.stroke(); ctx.restore();
+  reveal(label, x1 + (align === 'left' ? 14 : -14), y1, font, color, E.outCubic(pt), { align, dy: 0, blur: 8 });
+}
+// Losa diagonal que tapa la pantalla a mitad de p (0.5) y la destapa al final.
+function wipe(p, color, angle = -18) {
+  if (p <= 0 || p >= 1) return; const L = Math.hypot(W, H);
+  ctx.save(); ctx.translate(W / 2, H / 2); ctx.rotate(angle * PI / 180); ctx.fillStyle = color;
+  ctx.fillRect(lerp(-1.5 * L, .5 * L, p), -L, L, 2 * L); ctx.restore();
+}
+function flash(p, color = '#fff') { if (p <= 0) return; ctx.save(); ctx.globalAlpha = clamp(p); fill(color); ctx.restore(); }
+// Dibuja dentro de una transformación (posición, escala x/y para squash & stretch, rotación).
+function withT(x, y, sx, sy, rot, fn) { ctx.save(); ctx.translate(x, y); ctx.rotate(rot || 0); ctx.scale(sx, sy); fn(); ctx.restore(); }
+// Maqueta de teléfono. drawScreen(x, y, w, h) dibuja la pantalla ya recortada.
+function phone(x, y, w, h, drawScreen, o = {}) {
+  const { body = '#111114', r = w * .16 } = o, b = w * .035;
+  ctx.save(); ctx.shadowColor = 'rgba(0,0,0,.35)'; ctx.shadowBlur = w * .2; ctx.shadowOffsetY = w * .08;
+  rrect(x, y, w, h, r); ctx.fillStyle = body; ctx.fill(); ctx.restore();
+  ctx.save(); rrect(x + b, y + b, w - 2 * b, h - 2 * b, r - b); ctx.clip(); drawScreen(x + b, y + b, w - 2 * b, h - 2 * b);
+  ctx.fillStyle = body; rrect(x + w / 2 - w * .16, y + b + h * .012, w * .32, h * .03, h * .015); ctx.fill(); ctx.restore();
+}
+// Código de tiempo en una esquina (estilo showreel).
+function timecode(t, o = {}) { const { color = 'rgba(255,255,255,.55)', x = 40, y = H - 40 } = o; const f = Math.round(t * MG.fps) % MG.fps; reveal(`${String(Math.floor(t)).padStart(2, '0')}:${String(f).padStart(2, '0')}`, x, y, '600 22px Inter', color, 1, { align: 'left', dy: 0, blur: 0 }); }
+// Grano suave determinista. amount 0.03..0.08.
+const MG_GRAIN = [];
+function mgInitGrain() {
+  const r = rng(1234);
+  for (let k = 0; k < 4; k++) {
+    const g = document.createElement('canvas'); g.width = g.height = 256; const gx = g.getContext('2d'), id = gx.createImageData(256, 256);
+    for (let i = 0; i < id.data.length; i += 4) { const v = r() * 255 | 0; id.data[i] = id.data[i + 1] = id.data[i + 2] = v; id.data[i + 3] = 255; }
+    gx.putImageData(id, 0, 0); MG_GRAIN.push(g);
+  }
+}
+function grain(t, amount = .05) {
+  const f = Math.round(t * MG.fps), g = MG_GRAIN[f % 4];
+  ctx.save(); ctx.globalAlpha = amount; ctx.globalCompositeOperation = 'overlay'; ctx.translate(-((f * 97) % 256), -((f * 57) % 256));
+  ctx.fillStyle = ctx.createPattern(g, 'repeat'); ctx.fillRect(0, 0, W + 256, H + 256); ctx.restore();
+}
+
+// ============================================================
+// ESCENA: toda la animación vive en renderAt(t). t en segundos.
+// Regla de oro: el dibujo depende SOLO de t. Nada de estado entre fotogramas,
+// ni Math.random, ni Date, ni setTimeout.
+// ==== ESCENA INICIO ====
+// Ejemplo: lanzamiento de app, estilo Apple, 16:9, 12 s.
+// Guion de tiempos:
+//   0.0 - 2.6  Gancho: el ícono de la app entra con rebote, nombre y subtítulo con desenfoque
+//   2.6 - 3.3  El ícono sube y se va; entra la maqueta del teléfono
+//   3.3 - 7.6  Explicación: textos a la izquierda, tarjetas en pantalla, toque y "Confirmada"
+//   7.6 - 10.0 Pico: titular con máscara y tres pastillas escalonadas
+//  10.0 - 11.4 Conversión: ícono pequeño y botón "Disponible ya"
+//  11.4 - 12.0 Fundido al fondo inicial (bucle limpio)
+function renderAt(t) {
+  const ink = '#16161a', soft = 'rgba(22,22,26,.6)', accent = '#5b5bf0';
+  bgLinear('#f7f6f2', '#ecebe6', 100);
+  glow(W * .5, H * .45, H * .9, 'rgba(120,120,255,.18)', 1);
+  const out = 1 - E.inOutCubic(seg(t, 11.4, 12));
+
+  // Ícono de la app
+  const pIn = E.outBack(seg(t, .3, 1.1)), pUp = E.inOutExpo(seg(t, 2.6, 3.3));
+  if (pIn > 0 && pUp < 1) {
+    const s = pIn * (1 - .4 * pUp), y = lerp(H * .4, -H * .2, pUp);
+    withT(W / 2, y, s, s, 0, () => {
+      ctx.save(); ctx.shadowColor = 'rgba(60,60,160,.35)'; ctx.shadowBlur = 50; ctx.shadowOffsetY = 20;
+      rrect(-110, -110, 220, 220, 56); const g = ctx.createLinearGradient(-110, -110, 110, 110);
+      g.addColorStop(0, '#7c7cff'); g.addColorStop(1, '#3d3dd6'); ctx.fillStyle = g; ctx.fill(); ctx.restore();
+      ctx.fillStyle = '#fff'; rrect(-56, -46, 112, 100, 18); ctx.fill();
+      ctx.fillStyle = accent; rrect(-56, -46, 112, 26, [18, 18, 0, 0]); ctx.fill();
+      ctx.fillStyle = ink; [[-30, 8], [0, 8], [30, 8], [-30, 34], [0, 34]].forEach(([x, y]) => { ctx.beginPath(); ctx.arc(x, y, 7, 0, PI * 2); ctx.fill(); });
+    });
+  }
+  ctx.save(); ctx.globalAlpha = 1 - E.inCubic(seg(t, 2.5, 3));
+  reveal('Agenda', W / 2, H * .66, '800 120px Inter', ink, E.outExpo(seg(t, 1, 1.8)), { tracking: -4 });
+  reveal('Tus citas, en orden.', W / 2, H * .77, '400 42px Inter', soft, E.outExpo(seg(t, 1.5, 2.3)));
+  ctx.restore();
+
+  // Maqueta del teléfono con la interfaz
+  const pPh = E.outExpo(seg(t, 3.1, 4.2)), pPhOut = E.inExpo(seg(t, 7.3, 7.9));
+  if (pPh > 0 && pPhOut < 1) {
+    const pw = 380, ph = 780, px = W * .62 - pw / 2 + pPhOut * 900, py = H / 2 - ph / 2 + (1 - pPh) * 700;
+    phone(px, py, pw, ph, (x, y, w, h) => {
+      ctx.fillStyle = '#fbfbfd'; ctx.fillRect(x, y, w, h);
+      reveal('Hoy', x + 28, y + 90, '800 44px Inter', ink, 1, { align: 'left', dy: 0, blur: 0 });
+      reveal('Martes 14', x + 28, y + 130, '400 22px Inter', soft, 1, { align: 'left', dy: 0, blur: 0 });
+      const items = [['09:00', 'Corte y barba'], ['11:30', 'Revisión dental'], ['16:00', 'Clase de yoga']];
+      items.forEach(([h1, txt], i) => {
+        const p = E.outExpo(seg(t, 4.0 + i * .3, 4.8 + i * .3)); if (p <= 0) return;
+        const cy = y + 180 + i * 130, cx = x + 20 + (1 - p) * 80;
+        const tapped = i === 1 ? seg(t, 5.6, 5.9) : 0;
+        ctx.save(); ctx.globalAlpha = p; rrect(cx, cy, w - 40, 110, 22);
+        ctx.fillStyle = tapped > 0 ? `rgba(46,190,120,${.12 + .1 * tapped})` : '#fff'; ctx.fill();
+        ctx.strokeStyle = tapped > 0 ? '#2ebe78' : 'rgba(0,0,0,.08)'; ctx.lineWidth = 2; ctx.stroke(); ctx.restore();
+        reveal(h1, cx + 22, cy + 38, '600 22px Inter', soft, p, { align: 'left', dy: 0, blur: 0 });
+        reveal(txt, cx + 22, cy + 74, '600 28px Inter', ink, p, { align: 'left', dy: 0, blur: 0 });
+        if (i === 1) {
+          const ok = E.outBack(seg(t, 5.9, 6.4));
+          if (ok > 0) withT(cx + w - 90, cy + 55, ok, ok, 0, () => {
+            ctx.fillStyle = '#2ebe78'; ctx.beginPath(); ctx.arc(0, 0, 24, 0, PI * 2); ctx.fill();
+            ctx.strokeStyle = '#fff'; ctx.lineWidth = 5; ctx.beginPath(); ctx.moveTo(-10, 0); ctx.lineTo(-3, 8); ctx.lineTo(11, -8); ctx.stroke();
+          });
+          const rip = seg(t, 5.5, 6.1);
+          if (rip > 0 && rip < 1) { ctx.save(); ctx.globalAlpha = .35 * (1 - rip); ctx.fillStyle = accent; ctx.beginPath(); ctx.arc(cx + w / 2, cy + 55, 20 + 140 * E.outCubic(rip), 0, PI * 2); ctx.fill(); ctx.restore(); }
+        }
+      });
+      reveal('Confirmada', x + w / 2, y + h - 90, '800 30px Inter', '#2ebe78', E.outExpo(seg(t, 6.1, 6.7)), { dy: 12 });
+    });
+  }
+  ctx.save(); ctx.globalAlpha = 1 - E.inCubic(seg(t, 7.2, 7.7));
+  reveal('Reserva en un toque.', W * .1, H * .44, '800 72px Inter', ink, E.outExpo(seg(t, 3.6, 4.4)), { align: 'left', tracking: -2 });
+  reveal('Sin llamadas. Sin esperas.', W * .1, H * .54, '400 40px Inter', soft, E.outExpo(seg(t, 4.2, 5)), { align: 'left' });
+  ctx.restore();
+
+  // Pico: titular con máscara y pastillas
+  ctx.save(); ctx.globalAlpha = 1 - E.inCubic(seg(t, 9.7, 10.1));
+  maskUp('Tu tiempo, de vuelta.', W / 2, H * .47, '800 120px Inter', ink, E.outExpo(seg(t, 7.8, 8.6)), { tracking: -4 });
+  ['Recordatorios', 'Pagos', 'Calendario'].forEach((txt, i) => {
+    const p = E.outBack(seg(t, 8.6 + i * .18, 9.2 + i * .18)); if (p <= 0) return;
+    const x = W / 2 + (i - 1) * 330;
+    withT(x, H * .62, p, p, 0, () => {
+      rrect(-140, -38, 280, 76, 38); ctx.fillStyle = i === 1 ? accent : '#fff'; ctx.fill();
+      ctx.strokeStyle = 'rgba(0,0,0,.08)'; ctx.lineWidth = 2; ctx.stroke();
+      reveal(txt, 0, 2, '600 30px Inter', i === 1 ? '#fff' : ink, 1, { dy: 0, blur: 0 });
+    });
+  });
+  ctx.restore();
+
+  // Conversión
+  const pc = E.outBack(seg(t, 10.2, 10.9)) * out;
+  if (pc > 0) {
+    reveal('Agenda', W / 2, H * .42, '800 96px Inter', ink, clamp(pc), { tracking: -3, dy: 20 });
+    withT(W / 2, H * .58, pc, pc, 0, () => {
+      rrect(-200, -46, 400, 92, 46); ctx.fillStyle = ink; ctx.fill();
+      reveal('Disponible ya', 0, 2, '600 36px Inter', '#fff', 1, { dy: 0, blur: 0 });
+    });
+  }
+  grain(t, .035);
+}
+// ==== ESCENA FIN ====
+
+// ============================================================
+// MOTOR (no tocar): carga, reproductor y modo render
+// ============================================================
+function mgDraw(t) {
+  ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
+  ctx.filter = 'none'; ctx.shadowBlur = 0; ctx.shadowColor = 'transparent'; ctx.letterSpacing = '0px';
+  ctx.clearRect(0, 0, W, H); renderAt(t);
+}
+window.renderFrame = i => mgDraw(i / MG.fps);
+window.renderTime = t => mgDraw(t);
+function mgPlayer() {
+  const bar = document.getElementById('bar'), tc = document.getElementById('tc'), btn = document.getElementById('play');
+  bar.max = MG.duration; bar.step = 1 / MG.fps;
+  let t = 0, playing = false, last = 0;
+  const show = () => { mgDraw(t); bar.value = t; tc.textContent = t.toFixed(2) + 's · f' + Math.round(t * MG.fps); };
+  const loop = now => { if (!playing) return; t += (now - last) / 1000; last = now; if (t >= MG.duration) t = 0; show(); requestAnimationFrame(loop); };
+  btn.onclick = () => { playing = !playing; btn.innerHTML = playing ? '&#10074;&#10074;' : '&#9654;'; if (playing) { last = performance.now(); requestAnimationFrame(loop); } };
+  bar.oninput = () => { t = parseFloat(bar.value); show(); };
+  addEventListener('keydown', e => {
+    if (e.code === 'Space') { e.preventDefault(); btn.click(); }
+    if (e.code === 'ArrowRight') { t = Math.min(MG.duration, t + (e.shiftKey ? 1 : 1 / MG.fps)); show(); }
+    if (e.code === 'ArrowLeft') { t = Math.max(0, t - (e.shiftKey ? 1 : 1 / MG.fps)); show(); }
+  });
+  document.getElementById('info').textContent = `${MG.width}×${MG.height} · ${MG.fps} fps · ${MG.duration} s`;
+  show();
+}
+async function mgBoot() {
+  const c = document.getElementById('c'); c.width = W; c.height = H; MG.canvas = c; ctx = c.getContext('2d');
+  for (const href of MG.fonts || []) {
+    const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = href;
+    await new Promise(r => { l.onload = r; l.onerror = r; document.head.appendChild(l); setTimeout(r, 8000); });
+  }
+  // Cada fuente de fontFaces tiene que llegar desde MG.fonts. Si no carga (sin internet, nombre mal
+  // escrito), queda en MG.missingFonts y render.py se niega a dibujar con la letra del sistema.
+  MG.missingFonts = [];
+  for (const f of MG.fontFaces || []) {
+    try { const got = await document.fonts.load(f); if (!got.length) MG.missingFonts.push(f); }
+    catch (e) { MG.missingFonts.push(f); }
+  }
+  await document.fonts.ready;
+  MG.img = {};
+  await Promise.all(Object.entries(MG.assets || {}).map(([k, src]) => new Promise(res => {
+    const im = new Image(); im.onload = () => { MG.img[k] = im; res(); }; im.onerror = () => { console.warn('asset no cargó', src); res(); }; im.src = src;
+  })));
+  mgInitGrain();
+  window.MG_READY = true;
+  if (location.hash.includes('render')) { document.body.classList.add('render'); mgDraw(0); } else { mgPlayer(); }
+}
+mgBoot();
+</script>
+</body>
+</html>

@@ -1,0 +1,356 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>beat-producto-9x16</title>
+<style>
+  html, body { margin: 0; background: #0e0e10; color: #e9e9ee; font-family: system-ui, "Segoe UI", sans-serif; }
+  #stage { display: flex; justify-content: center; align-items: center; min-height: 82vh; padding: 12px; box-sizing: border-box; }
+  canvas { display: block; max-width: 100%; max-height: 80vh; box-shadow: 0 10px 40px rgba(0,0,0,.5); }
+  #ui { display: flex; gap: 12px; align-items: center; padding: 10px 18px; font-size: 13px; }
+  #ui button { background: #2a2a31; color: #fff; border: 0; border-radius: 6px; padding: 6px 12px; cursor: pointer; font-size: 14px; }
+  #bar { flex: 1; }
+  #tc { font-variant-numeric: tabular-nums; min-width: 120px; }
+  #info { opacity: .6; }
+  #help { opacity: .45; font-size: 12px; padding: 0 18px 12px; }
+  body.render { background: #000; }
+  body.render #stage { padding: 0; min-height: 0; display: block; }
+  body.render canvas { max-width: none; max-height: none; box-shadow: none; }
+  body.render #ui, body.render #help { display: none; }
+</style>
+</head>
+<body>
+<div id="stage"><canvas id="c"></canvas></div>
+<div id="ui">
+  <button id="play">&#9654;</button>
+  <input id="bar" type="range" min="0" value="0">
+  <span id="tc">0.00s</span>
+  <span id="info"></span>
+</div>
+<div id="help">Espacio: reproducir o pausar. Flechas: un fotograma. Shift + flechas: un segundo.</div>
+<script>
+// ============================================================
+// CONFIGURACIÓN DE LA PIEZA (editar)
+// ============================================================
+const MG = window.MG = {
+  width: 1080, height: 1920,   // 16:9 1920x1080 · 9:16 1080x1920 · 1:1 1080x1080 · 4:5 1080x1350
+  fps: 60,
+  duration: 15,                // segundos
+  // Fuentes web (opcional). Se espera a que carguen antes de dibujar.
+  fonts: ['https://fonts.googleapis.com/css2?family=Inter:wght@400;600;800&family=Anton&display=swap'],
+  fontFaces: ['400 100px Inter', '600 100px Inter', '800 100px Inter', '100px Anton'],
+  // Imágenes propias: nombre -> ruta relativa a este HTML. Se usan como MG.img.nombre
+  assets: {
+    // producto: 'assets/producto.png',
+  },
+};
+
+// ============================================================
+// FUNCIONES DE APOYO (no hace falta tocarlas)
+// ============================================================
+let ctx; const W = MG.width, H = MG.height;
+const PI = Math.PI;
+const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
+const lerp = (a, b, p) => a + (b - a) * p;
+const seg = (t, a, b) => clamp((t - a) / (b - a));          // progreso 0..1 de t dentro del tramo [a, b]
+const pulse = (t, a, b) => Math.sin(seg(t, a, b) * PI);      // sube y baja dentro del tramo
+const E = {
+  linear: p => p,
+  inCubic: p => p * p * p,
+  outCubic: p => 1 - Math.pow(1 - p, 3),
+  inOutCubic: p => p < .5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2,
+  outQuint: p => 1 - Math.pow(1 - p, 5),
+  inExpo: p => p === 0 ? 0 : Math.pow(2, 10 * p - 10),
+  outExpo: p => p === 1 ? 1 : 1 - Math.pow(2, -10 * p),
+  inOutExpo: p => p === 0 ? 0 : p === 1 ? 1 : p < .5 ? Math.pow(2, 20 * p - 10) / 2 : (2 - Math.pow(2, -20 * p + 10)) / 2,
+  outBack: (p, s = 1.70158) => 1 + (s + 1) * Math.pow(p - 1, 3) + s * Math.pow(p - 1, 2),
+  outElastic: p => p === 0 ? 0 : p === 1 ? 1 : Math.pow(2, -10 * p) * Math.sin((p * 10 - .75) * (2 * PI) / 3) + 1,
+  spring: (p, k = 12) => p <= 0 ? 0 : 1 - Math.exp(-6 * p) * Math.cos(k * p),
+};
+// Aleatorio DETERMINISTA: misma semilla, mismos números en cada fotograma. Nunca usar Math.random.
+function rng(seed) { let s = (seed | 0) || 1; return () => { s ^= s << 13; s ^= s >>> 17; s ^= s << 5; return (s >>> 0) / 4294967296; }; }
+const hash01 = n => { const x = Math.sin(n * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
+const fontPx = font => parseFloat((font.match(/(\d+(?:\.\d+)?)px/) || [0, 40])[1]);
+
+function fill(color) { ctx.fillStyle = color; ctx.fillRect(0, 0, W, H); }
+function bgLinear(c1, c2, angle = 90) {
+  const a = angle * PI / 180, L = Math.hypot(W, H) / 2;
+  const g = ctx.createLinearGradient(W / 2 - Math.cos(a) * L, H / 2 - Math.sin(a) * L, W / 2 + Math.cos(a) * L, H / 2 + Math.sin(a) * L);
+  g.addColorStop(0, c1); g.addColorStop(1, c2); ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+}
+function glow(x, y, r, color, alpha = 1) {
+  if (alpha <= 0) return;
+  ctx.save(); ctx.globalAlpha *= alpha;
+  const g = ctx.createRadialGradient(x, y, 0, x, y, r); g.addColorStop(0, color); g.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = g; ctx.fillRect(x - r, y - r, r * 2, r * 2); ctx.restore();
+}
+// Texto que entra desenfocado y subiendo. p = progreso ya con easing.
+function reveal(text, x, y, font, color, p, o = {}) {
+  if (p <= 0) return;
+  const { blur = 20, dy = 30, align = 'center', tracking = 0, baseline = 'middle' } = o;
+  ctx.save(); ctx.font = font; ctx.fillStyle = color; ctx.textAlign = align; ctx.textBaseline = baseline;
+  ctx.letterSpacing = tracking + 'px'; ctx.globalAlpha *= clamp(p);
+  const b = (1 - clamp(p)) * blur; if (b > .1) ctx.filter = `blur(${b}px)`;
+  ctx.fillText(text, x, y + (1 - p) * dy); ctx.restore();
+}
+// Texto que sube desde una máscara (sale de detrás de una línea invisible).
+function maskUp(text, x, y, font, color, p, o = {}) {
+  if (p <= 0) return;
+  const { align = 'center', tracking = 0, stroke = 0 } = o; const s = fontPx(font);
+  ctx.save(); ctx.font = font; ctx.textAlign = align; ctx.textBaseline = 'alphabetic'; ctx.letterSpacing = tracking + 'px';
+  const w = ctx.measureText(text).width + 40, x0 = align === 'center' ? x - w / 2 : align === 'right' ? x - w : x - 20;
+  ctx.beginPath(); ctx.rect(x0, y - s * 1.05, w, s * 1.32); ctx.clip();
+  const yy = y + (1 - p) * s * 1.15;
+  if (stroke) { ctx.lineWidth = stroke; ctx.strokeStyle = color; ctx.strokeText(text, x, yy); } else { ctx.fillStyle = color; ctx.fillText(text, x, yy); }
+  ctx.restore();
+}
+// Letras que entran una a una (stagger).
+function staggerText(text, x, y, font, color, t, start, each, dur, o = {}) {
+  const { align = 'center', ease = E.outExpo, dy = 40, blur = 10, tracking = 0 } = o;
+  ctx.save(); ctx.font = font; ctx.letterSpacing = '0px';
+  const chars = [...text], ws = chars.map(c => ctx.measureText(c).width + tracking), total = ws.reduce((a, b) => a + b, 0);
+  ctx.restore();
+  let cx = align === 'center' ? x - total / 2 : align === 'right' ? x - total : x;
+  chars.forEach((ch, i) => { const p = ease(seg(t, start + i * each, start + i * each + dur)); reveal(ch, cx, y, font, color, p, { align: 'left', dy, blur }); cx += ws[i]; });
+}
+function rrect(x, y, w, h, r) { ctx.beginPath(); ctx.roundRect(x, y, w, h, r); }
+// Imagen que llena una caja sin deformarse (como object-fit: cover), con zoom para Ken Burns.
+function drawCover(img, x, y, w, h, o = {}) {
+  if (!img) return; const { zoom = 1, radius = 0, fx = .5, fy = .5 } = o;
+  const s = Math.max(w / img.width, h / img.height) * zoom, iw = img.width * s, ih = img.height * s;
+  ctx.save(); if (radius) { rrect(x, y, w, h, radius); ctx.clip(); } else { ctx.beginPath(); ctx.rect(x, y, w, h); ctx.clip(); }
+  ctx.drawImage(img, x + (w - iw) * fx, y + (h - ih) * fy, iw, ih); ctx.restore();
+}
+// Tiñe una imagen con transparencia de un color (logo blanco, ámbar, etc.). Se guarda en caché.
+const MG_TINT = {};
+function tint(img, color) {
+  if (!img) return null; const key = (img.src || '') + color; if (MG_TINT[key]) return MG_TINT[key];
+  const c = document.createElement('canvas'); c.width = img.width; c.height = img.height; const g = c.getContext('2d');
+  g.drawImage(img, 0, 0); g.globalCompositeOperation = 'source-in'; g.fillStyle = color; g.fillRect(0, 0, c.width, c.height);
+  return (MG_TINT[key] = c);
+}
+// Anotación: punto que late, línea que se dibuja y etiqueta. p 0..1.
+function callout(x0, y0, x1, y1, label, p, t, o = {}) {
+  if (p <= 0) return; const { color = '#fff', font = '600 30px Inter', align = 'left' } = o;
+  const pl = E.outCubic(seg(p, 0, .6)), pt = seg(p, .45, 1);
+  // La opacidad se multiplica por la del grupo: si el grupo se apaga, la anotación también.
+  ctx.save(); const base = ctx.globalAlpha; ctx.strokeStyle = color; ctx.fillStyle = color; ctx.lineWidth = 2.5;
+  const r = 7 + Math.sin(t * 6) * 1.5; ctx.globalAlpha = base * clamp(p * 3);
+  ctx.beginPath(); ctx.arc(x0, y0, r, 0, PI * 2); ctx.fill();
+  ctx.globalAlpha = base * clamp(p * 3) * .35; ctx.beginPath(); ctx.arc(x0, y0, r + 8 + 6 * Math.sin(t * 6), 0, PI * 2); ctx.stroke();
+  ctx.globalAlpha = base; ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(lerp(x0, x1, pl), lerp(y0, y1, pl)); ctx.stroke(); ctx.restore();
+  reveal(label, x1 + (align === 'left' ? 14 : -14), y1, font, color, E.outCubic(pt), { align, dy: 0, blur: 8 });
+}
+// Losa diagonal que tapa la pantalla a mitad de p (0.5) y la destapa al final.
+function wipe(p, color, angle = -18) {
+  if (p <= 0 || p >= 1) return; const L = Math.hypot(W, H);
+  ctx.save(); ctx.translate(W / 2, H / 2); ctx.rotate(angle * PI / 180); ctx.fillStyle = color;
+  ctx.fillRect(lerp(-1.5 * L, .5 * L, p), -L, L, 2 * L); ctx.restore();
+}
+function flash(p, color = '#fff') { if (p <= 0) return; ctx.save(); ctx.globalAlpha = clamp(p); fill(color); ctx.restore(); }
+// Dibuja dentro de una transformación (posición, escala x/y para squash & stretch, rotación).
+function withT(x, y, sx, sy, rot, fn) { ctx.save(); ctx.translate(x, y); ctx.rotate(rot || 0); ctx.scale(sx, sy); fn(); ctx.restore(); }
+// Maqueta de teléfono. drawScreen(x, y, w, h) dibuja la pantalla ya recortada.
+function phone(x, y, w, h, drawScreen, o = {}) {
+  const { body = '#111114', r = w * .16 } = o, b = w * .035;
+  ctx.save(); ctx.shadowColor = 'rgba(0,0,0,.35)'; ctx.shadowBlur = w * .2; ctx.shadowOffsetY = w * .08;
+  rrect(x, y, w, h, r); ctx.fillStyle = body; ctx.fill(); ctx.restore();
+  ctx.save(); rrect(x + b, y + b, w - 2 * b, h - 2 * b, r - b); ctx.clip(); drawScreen(x + b, y + b, w - 2 * b, h - 2 * b);
+  ctx.fillStyle = body; rrect(x + w / 2 - w * .16, y + b + h * .012, w * .32, h * .03, h * .015); ctx.fill(); ctx.restore();
+}
+// Código de tiempo en una esquina (estilo showreel).
+function timecode(t, o = {}) { const { color = 'rgba(255,255,255,.55)', x = 40, y = H - 40 } = o; const f = Math.round(t * MG.fps) % MG.fps; reveal(`${String(Math.floor(t)).padStart(2, '0')}:${String(f).padStart(2, '0')}`, x, y, '600 22px Inter', color, 1, { align: 'left', dy: 0, blur: 0 }); }
+// Grano suave determinista. amount 0.03..0.08.
+const MG_GRAIN = [];
+function mgInitGrain() {
+  const r = rng(1234);
+  for (let k = 0; k < 4; k++) {
+    const g = document.createElement('canvas'); g.width = g.height = 256; const gx = g.getContext('2d'), id = gx.createImageData(256, 256);
+    for (let i = 0; i < id.data.length; i += 4) { const v = r() * 255 | 0; id.data[i] = id.data[i + 1] = id.data[i + 2] = v; id.data[i + 3] = 255; }
+    gx.putImageData(id, 0, 0); MG_GRAIN.push(g);
+  }
+}
+function grain(t, amount = .05) {
+  const f = Math.round(t * MG.fps), g = MG_GRAIN[f % 4];
+  ctx.save(); ctx.globalAlpha = amount; ctx.globalCompositeOperation = 'overlay'; ctx.translate(-((f * 97) % 256), -((f * 57) % 256));
+  ctx.fillStyle = ctx.createPattern(g, 'repeat'); ctx.fillRect(0, 0, W + 256, H + 256); ctx.restore();
+}
+
+// ============================================================
+// ESCENA: toda la animación vive en renderAt(t). t en segundos.
+// Regla de oro: el dibujo depende SOLO de t. Nada de estado entre fotogramas,
+// ni Math.random, ni Date, ni setTimeout.
+// ==== ESCENA INICIO ====
+// Ejemplo: spot de producto "al beat", 9:16, 15 s. Producto dibujado (botella térmica).
+// Zonas seguras de Reels: nada importante en los 220 px de arriba ni en los 380 de abajo.
+// Guion de tiempos:
+//   0.0 - 2.5   Gancho: oscuridad, una luz barre la botella de abajo arriba
+//   2.3 - 3.5   Título "TERRA 750" y etiqueta "Nueva · 2026" con desenfoque
+//   3.6 - 6.8   Explicación: tres anotaciones, una cada 0.3 s
+//   7.0 - 7.5   Anticipación: la botella encoge, vibra y crece un brillo naranja
+//   7.5 - 11.5  Pico: 12 cortes de 1/3 s (180 BPM) con color, fondo y palabra gigante distintos
+//  11.5 - 13.4  Caída con gravedad, aplastamiento, polvo y titular con máscara
+//  13.4 - 15.0  Cierre con nombre, hueco para logo y fundido a negro (bucle)
+const PAL = [
+  ['#ff5a1f', '#1a0d07', 'FRÍO'], ['#1f6bff', '#06102a', 'CAFÉ'], ['#14c38e', '#04160f', 'GYM'],
+  ['#ffd23f', '#1d1704', 'RUTA'], ['#ff3d7f', '#1d0610', 'PLAYA'], ['#8b5cff', '#0f0824', 'CLASE'],
+  ['#ff5a1f', '#f4efe8', 'AGUA'], ['#1f6bff', '#eef3ff', 'VIAJE'], ['#14c38e', '#e9fbf4', 'DURA'],
+  ['#111111', '#ffd23f', '24 H'], ['#ffffff', '#ff3d7f', 'TUYA'], ['#ffffff', '#111111', 'TERRA'],
+];
+function bottle(color, shine = 1) {
+  // Botella centrada en (0,0), 300 x 760 aprox.
+  const g = ctx.createLinearGradient(-150, 0, 150, 0);
+  g.addColorStop(0, shade(color, -.35)); g.addColorStop(.35, color); g.addColorStop(.55, shade(color, .25)); g.addColorStop(1, shade(color, -.45));
+  ctx.fillStyle = '#2a2a2e'; rrect(-95, -390, 190, 110, 26); ctx.fill();                 // tapa
+  ctx.fillStyle = '#3a3a40'; rrect(-110, -300, 220, 40, 12); ctx.fill();                // aro
+  ctx.fillStyle = g; rrect(-150, -270, 300, 650, 70); ctx.fill();                        // cuerpo
+  ctx.save(); ctx.globalAlpha = .25 * shine; ctx.fillStyle = '#fff'; rrect(-110, -230, 34, 560, 17); ctx.fill(); ctx.restore();
+  ctx.fillStyle = 'rgba(255,255,255,.92)'; ctx.font = '100px Anton'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.save(); ctx.translate(0, 60); ctx.rotate(-PI / 2); ctx.fillText('TERRA', 0, 0); ctx.restore();
+}
+function shade(hex, k) {
+  const n = parseInt(hex.slice(1), 16); let r = n >> 16, g = (n >> 8) & 255, b = n & 255;
+  const f = v => Math.round(k < 0 ? v * (1 + k) : v + (255 - v) * k);
+  return `rgb(${f(r)},${f(g)},${f(b)})`;
+}
+function renderAt(t) {
+  const cx = W / 2, cy = H * .5;
+  fill('#08080a');
+
+  // Fondo y palabra gigante durante los cortes al beat
+  const cut = t >= 7.5 && t < 11.5 ? Math.min(11, Math.floor((t - 7.5) * 3)) : -1;
+  if (cut >= 0) {
+    const [col, bg, word] = PAL[cut];
+    fill(bg);
+    ctx.save(); ctx.font = '520px Anton'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.translate(cx, cy); ctx.rotate(-PI / 2);
+    const local = (t - 7.5) * 3 - cut;                                           // 0..1 dentro del corte
+    ctx.scale(1 + .06 * (1 - E.outCubic(local)), 1 + .06 * (1 - E.outCubic(local)));
+    if (cut % 2) { ctx.lineWidth = 6; ctx.strokeStyle = col; ctx.strokeText(word, 0, 0); }
+    else { ctx.globalAlpha = .9; ctx.fillStyle = col; ctx.fillText(word, 0, 0); }
+    ctx.restore();
+  }
+
+  // Botella: posición, escala y color según el acto
+  let by = cy + 40, s = 1, sx = 1, sy = 1, rot = 0, color = '#c8c3bb', show = true;
+  const pEnter = E.outExpo(seg(t, .2, 1.6)); by += (1 - pEnter) * 120;
+  s = .82 + .04 * Math.sin(t * 1.6) * seg(t, 3, 4);                              // flota suave
+  if (t >= 7 && t < 7.5) { const a = seg(t, 7, 7.5); s *= 1 - .12 * E.outCubic(a); rot = Math.sin(t * 90) * .03 * a; }
+  if (cut >= 0) { color = PAL[cut][0] === '#ffffff' || PAL[cut][0] === '#111111' ? '#ff5a1f' : PAL[cut][0]; s = .8; rot = (cut % 2 ? 1 : -1) * .05; }
+  if (t >= 11.5 && t < 13.4) {
+    const fall = seg(t, 11.5, 12.25);
+    by = lerp(-H * .18, cy + 140, E.inCubic(fall)); s = .8; rot = lerp(-.25, 0, fall); color = '#ff5a1f';
+    if (t >= 12.25) { const q = seg(t, 12.25, 12.9); const k = 1 - E.outElastic(q); sy = 1 - .16 * k; sx = 1 + .12 * k; by = cy + 140 + 380 * s * .16 * k; }
+  }
+  if (t >= 13.4) { show = t < 15; color = '#ff5a1f'; s = .72; by = cy - 40; }
+  if (t < 2.5) {
+    // Gancho: la luz barre la botella de abajo arriba (máscara con degradado)
+    const sweep = E.inOutCubic(seg(t, .3, 2.3));
+    withT(cx, by, s, s, 0, () => bottle(color, sweep));
+    const ly = lerp(H * .95, H * .05, sweep);
+    ctx.save(); const g = ctx.createLinearGradient(0, ly - 500, 0, ly + 500);
+    // Arriba de la luz sigue oscuro; lo que la luz ya barrió (abajo) queda a la vista.
+    g.addColorStop(0, 'rgba(8,8,10,.94)'); g.addColorStop(.38, 'rgba(8,8,10,.94)'); g.addColorStop(.5, 'rgba(8,8,10,0)'); g.addColorStop(1, 'rgba(8,8,10,0)');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H); ctx.restore();
+    glow(cx, ly, 380, 'rgba(255,230,200,.5)', .6 * pulse(t, .3, 2.4));
+  } else if (show) {
+    glow(cx, by, 700, 'rgba(255,110,40,.9)', t >= 7 && t < 7.5 ? .55 * seg(t, 7, 7.5) : 0);
+    withT(cx, by, s * sx, s * sy, rot, () => bottle(color));
+  }
+
+  // Polvo al aterrizar (partículas deterministas)
+  if (t >= 12.25 && t < 13.4) {
+    const q = seg(t, 12.25, 13.3), r = rng(77);
+    ctx.save();
+    for (let i = 0; i < 70; i++) {
+      // Todos los aleatorios de la partícula se piden siempre, viva o no, para que la secuencia no se corra.
+      const ang = PI + r() * PI, sp = 200 + r() * 520, life = .55 + r() * .45, dir = r() > .5 ? 1 : -1, rad = 4 + r() * 10;
+      const k = clamp(q / life); if (k >= 1) continue;
+      const x = cx + Math.cos(ang) * sp * E.outCubic(k) * dir;
+      const y = cy + 140 + 300 * .8 + Math.sin(ang) * sp * .35 * E.outCubic(k) + 120 * k * k;
+      ctx.globalAlpha = .55 * (1 - k); ctx.fillStyle = '#d9cbb8';
+      ctx.beginPath(); ctx.arc(x, y, rad, 0, PI * 2); ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  // Flash suave al empezar cada corte
+  if (cut >= 0) flash(.28 * (1 - seg((t - 7.5) * 3 - cut, 0, .25)));
+
+  // Textos (dentro de la zona segura: y entre 220 y 1540)
+  const tOut = 1 - E.inCubic(seg(t, 6.8, 7.1));
+  ctx.save(); ctx.globalAlpha = tOut;
+  reveal('TERRA 750', cx, 330, '140px Anton', '#f4efe8', E.outExpo(seg(t, 2.3, 3.1)), { tracking: 2 });
+  reveal('Nueva · 2026', cx, 430, '600 34px Inter', '#ff8a4c', E.outExpo(seg(t, 2.7, 3.5)));
+  const notes = [['Acero doble pared', -1, 760], ['Frío 24 h', 1, 1000], ['750 ml · 380 g', -1, 1240]];
+  notes.forEach(([txt, side, y], i) => {
+    const p = seg(t, 3.7 + i * .3, 4.6 + i * .3);
+    callout(cx + side * 110, y, cx + side * 210, y - 60, txt, p, t, { align: side > 0 ? 'left' : 'right', font: '600 32px Inter', color: '#f4efe8' });
+  });
+  ctx.restore();
+  if (t >= 12.5 && t < 13.4) maskUp('HECHA PARA DURAR.', cx, 420, '120px Anton', '#f4efe8', E.outExpo(seg(t, 12.55, 13.1)));
+  if (t >= 13.4) {
+    const p = E.outExpo(seg(t, 13.4, 14));
+    reveal('TERRA', cx, 380, '160px Anton', '#f4efe8', p, { tracking: 6 });
+    ctx.save(); ctx.globalAlpha = .5 * p; ctx.setLineDash([12, 10]); ctx.strokeStyle = '#f4efe8'; ctx.lineWidth = 2;
+    rrect(cx - 130, 1420, 260, 110, 18); ctx.stroke(); ctx.restore();
+    reveal('LOGO', cx, 1476, '600 26px Inter', 'rgba(244,239,232,.5)', p, { dy: 0 });
+  }
+  flash(E.inCubic(seg(t, 14.4, 15)), '#08080a');                                   // fundido a negro: cierra el bucle
+  grain(t, .06);
+}
+// ==== ESCENA FIN ====
+
+// ============================================================
+// MOTOR (no tocar): carga, reproductor y modo render
+// ============================================================
+function mgDraw(t) {
+  ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
+  ctx.filter = 'none'; ctx.shadowBlur = 0; ctx.shadowColor = 'transparent'; ctx.letterSpacing = '0px';
+  ctx.clearRect(0, 0, W, H); renderAt(t);
+}
+window.renderFrame = i => mgDraw(i / MG.fps);
+window.renderTime = t => mgDraw(t);
+function mgPlayer() {
+  const bar = document.getElementById('bar'), tc = document.getElementById('tc'), btn = document.getElementById('play');
+  bar.max = MG.duration; bar.step = 1 / MG.fps;
+  let t = 0, playing = false, last = 0;
+  const show = () => { mgDraw(t); bar.value = t; tc.textContent = t.toFixed(2) + 's · f' + Math.round(t * MG.fps); };
+  const loop = now => { if (!playing) return; t += (now - last) / 1000; last = now; if (t >= MG.duration) t = 0; show(); requestAnimationFrame(loop); };
+  btn.onclick = () => { playing = !playing; btn.innerHTML = playing ? '&#10074;&#10074;' : '&#9654;'; if (playing) { last = performance.now(); requestAnimationFrame(loop); } };
+  bar.oninput = () => { t = parseFloat(bar.value); show(); };
+  addEventListener('keydown', e => {
+    if (e.code === 'Space') { e.preventDefault(); btn.click(); }
+    if (e.code === 'ArrowRight') { t = Math.min(MG.duration, t + (e.shiftKey ? 1 : 1 / MG.fps)); show(); }
+    if (e.code === 'ArrowLeft') { t = Math.max(0, t - (e.shiftKey ? 1 : 1 / MG.fps)); show(); }
+  });
+  document.getElementById('info').textContent = `${MG.width}×${MG.height} · ${MG.fps} fps · ${MG.duration} s`;
+  show();
+}
+async function mgBoot() {
+  const c = document.getElementById('c'); c.width = W; c.height = H; MG.canvas = c; ctx = c.getContext('2d');
+  for (const href of MG.fonts || []) {
+    const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = href;
+    await new Promise(r => { l.onload = r; l.onerror = r; document.head.appendChild(l); setTimeout(r, 8000); });
+  }
+  // Cada fuente de fontFaces tiene que llegar desde MG.fonts. Si no carga (sin internet, nombre mal
+  // escrito), queda en MG.missingFonts y render.py se niega a dibujar con la letra del sistema.
+  MG.missingFonts = [];
+  for (const f of MG.fontFaces || []) {
+    try { const got = await document.fonts.load(f); if (!got.length) MG.missingFonts.push(f); }
+    catch (e) { MG.missingFonts.push(f); }
+  }
+  await document.fonts.ready;
+  MG.img = {};
+  await Promise.all(Object.entries(MG.assets || {}).map(([k, src]) => new Promise(res => {
+    const im = new Image(); im.onload = () => { MG.img[k] = im; res(); }; im.onerror = () => { console.warn('asset no cargó', src); res(); }; im.src = src;
+  })));
+  mgInitGrain();
+  window.MG_READY = true;
+  if (location.hash.includes('render')) { document.body.classList.add('render'); mgDraw(0); } else { mgPlayer(); }
+}
+mgBoot();
+</script>
+</body>
+</html>
