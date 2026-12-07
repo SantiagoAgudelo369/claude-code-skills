@@ -4,6 +4,9 @@ Trece skills que uso a diario con Claude Code en un PC con Windows y un servidor
 real: trae el método, los comandos que funcionaron y los errores que ya costaron tiempo, para que el agente no los
 repita.
 
+*English: thirteen Claude Code skills (in Spanish) for local dubbing and narration, motion graphics and video
+post-production in code, browser tools for agents, systemd, MCP servers, Playwright and WhatsApp templates.*
+
 ## Qué hay
 
 | skill | para qué sirve |
@@ -34,7 +37,11 @@ git clone https://github.com/SantiagoAgudelo369/claude-code-skills
 cp -r claude-code-skills/skills/doblaje-local ~/.claude/skills/
 ```
 
-Claude Code las descubre solo por su `description` y las carga cuando el pedido calza.
+## Uso
+
+Basta con pedirle la tarea a Claude Code ("dobla este video al español", "este timer de systemd no corre"): la reconoce
+por la `description` de su `SKILL.md` y la carga sola. Las que traen scripts dicen dentro de su `SKILL.md` qué hay que
+instalar; motion-graphics-claude, por ejemplo, pide Playwright, Pillow y ffmpeg.
 
 ## Créditos
 
@@ -42,4 +49,6 @@ Claude Code las descubre solo por su `description` y las carga cuando el pedido 
   parece al repositorio [Vincentwei1021/mg-styles-15](https://github.com/Vincentwei1021/mg-styles-15).
 - La referencia de voz femenina usa el corpus OpenSLR SLR72 (CC BY-SA 4.0).
 
-Licencia MIT.
+## Licencia
+
+MIT (archivo LICENSE).
